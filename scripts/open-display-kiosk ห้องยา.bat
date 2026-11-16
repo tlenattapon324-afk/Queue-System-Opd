@@ -11,7 +11,7 @@ rem
 rem ออกจากโหมดเต็มจอ: กด Alt+F4
 rem ────────────────────────────────────────────────────────────────
 
-SET DISPLAY_URL=http://localhost:3200/#/display?id=1786074803595
+SET DISPLAY_URL=http://162.16.1.14:3200/#/display?id=1780456207756
 
 SET CHROME="%ProgramFiles%\Google\Chrome\Application\chrome.exe"
 IF NOT EXIST %CHROME% SET CHROME="%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"

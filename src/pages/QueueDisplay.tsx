@@ -97,7 +97,7 @@ interface QDConfig {
   vtWaitingFontSize: number
   vtWaitingMaxItems: number
   vtWaitingAutoScroll: boolean
-  vtWaitingScrollSpeed: number
+  vtWaitingScrollSpeed: number // seconds per ITEM (not per full loop) — keeps scroll speed constant no matter how long the list grows
   vtWaitingItemHeight: number
   // Header
   headerBg: string
@@ -267,7 +267,7 @@ const DEFAULT: QDConfig = {
   vtWaitingFontSize: 6,
   vtWaitingMaxItems: 10,
   vtWaitingAutoScroll: true,
-  vtWaitingScrollSpeed: 20,
+  vtWaitingScrollSpeed: 3,
   vtWaitingItemHeight: 70,
   headerBg: '#1a237e',
   headerTextColor: '#ffffff',
@@ -1893,7 +1893,7 @@ export default function QueueDisplayPage() {
               ) : !shouldScroll ? (
                 <div className="qd-noshow-list">{waitingQueues.slice(0, config.vtWaitingMaxItems).map(renderWaitingItem)}</div>
               ) : (
-                <div className="qd-noshow-scroll-track" style={{ animationDuration: `${config.vtWaitingScrollSpeed}s` }}>
+                <div className="qd-noshow-scroll-track" style={{ animationDuration: `${Math.max(1, config.vtWaitingScrollSpeed) * waitingQueues.length}s` }}>
                   <div className="qd-noshow-list">{waitingQueues.map(renderWaitingItem)}</div>
                   <div className="qd-noshow-list" aria-hidden="true">{waitingQueues.map(q => renderWaitingItem({ ...q, vn: `${q.vn}-dup` }))}</div>
                 </div>
@@ -2385,10 +2385,15 @@ export default function QueueDisplayPage() {
                     <Tog checked={config.vtWaitingAutoScroll} onChange={v => setConfig(c => ({ ...c, vtWaitingAutoScroll: v }))} />
                   </SRow>
                   {config.vtWaitingAutoScroll && (
-                    <SRow label={`ความเร็วเลื่อน: ${config.vtWaitingScrollSpeed} วินาที/รอบ`}>
-                      <input type="range" min="5" max="60" step="1" value={config.vtWaitingScrollSpeed}
-                        onChange={e => setConfig(c => ({ ...c, vtWaitingScrollSpeed: Number(e.target.value) }))}
-                        className="qd-slider" />
+                    <SRow label={`ความเร็วเลื่อน: ${config.vtWaitingScrollSpeed} วินาที/รายการ`} hint="คือเวลาที่แต่ละรายการเลื่อนผ่านจอ — ค่าเดียวกันนี้จะช้าเท่าเดิมเสมอ ไม่ว่ารายการจะมีกี่ร้อยรายการก็ตาม ลากแถบ หรือพิมพ์ตัวเลขเองได้ไม่จำกัด">
+                      <div className="qd-slider-with-number">
+                        <input type="range" min="0.5" max="30" step="0.5" value={Math.min(config.vtWaitingScrollSpeed, 30)}
+                          onChange={e => setConfig(c => ({ ...c, vtWaitingScrollSpeed: Number(e.target.value) }))}
+                          className="qd-slider" />
+                        <input type="number" min="0.5" step="0.5" value={config.vtWaitingScrollSpeed}
+                          onChange={e => setConfig(c => ({ ...c, vtWaitingScrollSpeed: Math.max(0.5, Number(e.target.value) || 0.5) }))}
+                          className="input qd-slider-number" />
+                      </div>
                     </SRow>
                   )}
                   <SRow label="ประเภทคิว (ดึงรายการคิวที่รอเรียกตามโหมดนี้)">
