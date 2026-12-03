@@ -377,6 +377,16 @@ export function onQueueFilterSync(
   return () => _filterSyncListeners.delete(cb)
 }
 
+// ดึงค่า filter-sync ล่าสุดที่หน้าเรียกคิวรายงานไว้ (ถ้ามี) — ใช้ตอนจอเพิ่งโหลด/รีเฟรชเพื่อให้รู้ค่า
+// ที่กรองอยู่จริงทันที ไม่ต้องรอจนหน้าเรียกคิวมีการเปลี่ยนค่าอีกครั้งถึงจะ broadcast มาใหม่
+export async function getDisplayFilterSync(displayConfigId: string): Promise<{ mode: string | null; filterDepts: string[] } | null> {
+  if (isElectron() || !displayConfigId) return null
+  try {
+    const res = await fetchJSON(`/display/filter-sync/${encodeURIComponent(displayConfigId)}`) as { success: boolean; data: { mode: string | null; filterDepts: string[] } | null }
+    return res.success ? res.data : null
+  } catch { return null }
+}
+
 export function onQueueStatusChanged(
   cb: (data: { vn: string; status: string; queueNo?: string; servicePoint?: string }) => void
 ): () => void {

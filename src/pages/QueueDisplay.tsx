@@ -3,7 +3,7 @@ import {
   onDisplayConfig, onQueueCalled, onQueueStatusChanged, onQueueAudio, onQueueClear, onQueueFilterSync, updateDisplayConfig,
   getSystemFonts, getServicePoints, getCallsToday, getQueueList, getLabXray,
   getQDDefaultConfig, saveQDDefaultConfig, getTTSVoices, getDisplayConfigById, updateDisplayConfigItem,
-  getDisplayQDConfig, saveDisplayQDConfig, previewServerTTS, prewarmTTS,
+  getDisplayQDConfig, saveDisplayQDConfig, previewServerTTS, prewarmTTS, getDisplayFilterSync,
   type CallEntry
 } from '../lib/api'
 
@@ -12,6 +12,7 @@ interface LabXrayPendingItem {
   queueNo: string
   servicePoint: string
   queueName: string
+  roomKey: string
 }
 import './QueueDisplay.css'
 
@@ -563,6 +564,35 @@ function computeUpcomingQueues(cfg: QDConfig, data: QueueItem[], lastCalledDept:
   return list
 }
 
+// คนไข้ที่สั่ง lab/x-ray ไว้แต่ผลยังไม่ออก ในขอบเขตห้องตรวจ (scopeDepts) ที่กำหนด — ใช้ roomKeyOf
+// ตัวเดียวกับ computeUpcomingQueues เทียบ เพื่อให้ตรงกับ "ห้องตรวจที่เลือก" จริงบนหน้าเรียกคิวเสมอ
+function computeLabXrayPending(
+  data: QueueItem[],
+  lxMap: Record<string, { lab_ordered?: boolean; confirm_report?: string | null; xray_ordered?: boolean; xray_confirm_radiology?: string | null }>,
+  mode: QDConfig['upcomingQueueMode'],
+  scopeDepts: string[]
+): LabXrayPendingItem[] {
+  const seenVn = new Set<string>()
+  return data
+    .filter((q: QueueItem) => {
+      const lx = lxMap[q.vn]
+      if (!lx) return false
+      const labPending = lx.lab_ordered && lx.confirm_report !== 'Y'
+      const xrayPending = lx.xray_ordered && lx.xray_confirm_radiology !== 'Y'
+      if (!labPending && !xrayPending) return false
+      if (scopeDepts.length > 0) {
+        const key = roomKeyOf(mode, q)
+        if (!key || !scopeDepts.includes(key)) return false
+      }
+      // คิวเดียวกัน (vn เดียวกัน) อาจมีหลายแถว/หลาย queue_slot (เช่น ตั้งค่า "อ่านคิว 2 รอบ") —
+      // แสดงคนไข้คนนี้แค่ครั้งเดียวในแผงนี้ ไม่งั้นจะซ้ำ
+      if (seenVn.has(q.vn)) return false
+      seenVn.add(q.vn)
+      return true
+    })
+    .map((q: QueueItem) => ({ vn: q.vn, queueNo: q.queue_slot || q.queue_no, servicePoint: q.service_point, queueName: q.queue_name, roomKey: roomKeyOf(mode, q) }))
+}
+
 export default function QueueDisplayPage() {
   const [config, setConfig] = useState<QDConfig>(() => {
     // localStorage — always use saved settings
@@ -587,6 +617,9 @@ export default function QueueDisplayPage() {
   const [spCallOrder, setSpCallOrder] = useState<string[]>([])
   const [noShowQueues, setNoShowQueues] = useState<CallEntry[]>([])
   const [labXrayPending, setLabXrayPending] = useState<LabXrayPendingItem[]>([])
+  // แคชผล lab/x-ray ล่าสุดไว้ใช้คำนวณ labXrayPending ซ้ำได้ทันทีตอน filterSync/เรียกคิวใหม่เข้ามา
+  // โดยไม่ต้องยิง getLabXray() ซ้ำ (ผล lab ไม่ได้เปลี่ยนเร็วขนาดนั้น รอรอบ poll 15s อัพเดตพอ)
+  const lxMapRef = useRef<Record<string, { lab_ordered?: boolean; confirm_report?: string | null; xray_ordered?: boolean; xray_confirm_radiology?: string | null }>>({})
   // Callboard layout: most recently called queue (across all channels) + upcoming/waiting preview
   const [lastCalled, setLastCalled] = useState<{ sp: string; queueNo: string; queueName: string; department?: string; animKey: number } | null>(null)
   const lastCalledRef = useRef(lastCalled)
@@ -596,6 +629,15 @@ export default function QueueDisplayPage() {
   const [liveFilter, setLiveFilter] = useState<{ mode: string; filterDepts: string[] } | null>(null)
   const liveFilterRef = useRef(liveFilter)
   useEffect(() => { liveFilterRef.current = liveFilter }, [liveFilter])
+  // โหลดค่า filter-sync ล่าสุดที่หน้าเรียกคิวเคยรายงานไว้ทันทีตอนจอนี้เพิ่งเปิด/รีเฟรช — เผื่อหน้าเรียกคิว
+  // ตั้งค่าห้องตรวจไว้ตั้งแต่ก่อนจอนี้จะโหลดเสร็จ (จะไม่มีทาง broadcast มาถึงจออีกจนกว่าจะมีการเปลี่ยนค่า
+  // ใหม่อีกครั้ง) ไม่งั้นแผง Lab/X-ray (และคิวที่รอเรียกของจอแนวตั้ง) จะไม่รู้ขอบเขตห้องตรวจจริงเลย
+  useEffect(() => {
+    if (!URL_DISPLAY_ID) return
+    getDisplayFilterSync(URL_DISPLAY_ID).then(data => {
+      if (data && data.mode) setLiveFilter({ mode: data.mode, filterDepts: data.filterDepts })
+    })
+  }, [])
   // Vertical layout: ประวัติคิวที่เรียกล่าสุด แยกเก็บ "ต่อช่องบริการ" (ใหม่สุดอยู่หน้า) — แต่ละช่อง
   // ค้างแสดงได้หลายคิวพร้อมกัน (vtCalledCount) เผื่อผู้ใช้ปรับจำนวนที่แสดงเพิ่มทีหลังจึงเก็บ buffer เกินไว้
   const [calledHistoryBySp, setCalledHistoryBySp] = useState<Record<string, Array<{ queueNo: string; queueName: string; animKey: number }>>>({})
@@ -833,24 +875,28 @@ export default function QueueDisplayPage() {
         getLabXray()
       ])
       setNoShowQueues(calls.filter((c: CallEntry) => c.status === 'skip' && !c.clearedFromDisplay))
+      lxMapRef.current = lxMap
       // จอแนวตั้ง + มีหน้าเรียกคิวรายงานตัวกรองสดเข้ามา (ห้องตรวจ/โหมดที่กำลังกรองอยู่จริง) — ใช้ค่านั้น
       // แทน static upcomingQueueMode/filterDepts เฉพาะ "คิวที่รอเรียก" เท่านั้น ไม่กระทบ availDepts/
       // การจับคู่ชื่อคิวด้านล่างซึ่งยังอิงโหมดที่ตั้งไว้ในหน้าตั้งค่าจอตามเดิม
       const liveFilterNow = cfg.layout === 'vertical' ? liveFilterRef.current : null
+      // แผง Lab/X-ray: ใช้ค่าห้องตรวจ/โหมดที่หน้าเรียกคิวกำลังกรองอยู่จริงเสมอ (ทุกเลย์เอาต์ ไม่ใช่แค่
+      // จอแนวตั้งแบบ waitingQueues) เพราะผู้ใช้ต้องการให้แผงนี้ตรงกับ "ห้องตรวจที่เลือก" บนหน้าเรียกคิวจริง
+      // เป็นหลักเสมอ — ถ้าไม่มีหน้าเรียกคิวรายงานเข้ามาเลย ค่อย fallback ไป filterDepts/แผนกที่เรียกล่าสุด
+      const lxLiveFilter = liveFilterRef.current
+      const lastCalledDept = lastCalledRef.current?.department
+      const labXrayScopeMode = (lxLiveFilter ? lxLiveFilter.mode : cfg.upcomingQueueMode) as QDConfig['upcomingQueueMode']
+      const labXrayScopeDepts = lxLiveFilter
+        ? lxLiveFilter.filterDepts
+        : (cfg.filterDepts.length > 0 ? cfg.filterDepts : (cfg.layout === 'vertical' ? [] : (lastCalledDept ? [lastCalledDept] : [])))
       if (queueRes.success) {
         const waitingAll = computeUpcomingQueues(cfg, queueRes.data, lastCalledRef.current?.department)
         if (!liveFilterNow) setWaitingQueues(waitingAll)
         // คนไข้ที่สั่ง lab/x-ray ไว้แต่ผลยังไม่ออก — ใช้ flag lab_ordered/xray_ordered ที่มี guard
         // "ไม่ได้สั่งเลยต้องไม่ติด" ถูกต้องแล้ว (ไม่ยืมพฤติกรรม labStatusOf เดิมของหน้าเรียกคิวที่ยังไม่มี guard นี้)
-        setLabXrayPending(queueRes.data
-          .filter((q: QueueItem) => {
-            const lx = lxMap[q.vn]
-            if (!lx) return false
-            const labPending = lx.lab_ordered && lx.confirm_report !== 'Y'
-            const xrayPending = lx.xray_ordered && lx.xray_confirm_radiology !== 'Y'
-            return labPending || xrayPending
-          })
-          .map((q: QueueItem) => ({ vn: q.vn, queueNo: q.queue_slot || q.queue_no, servicePoint: q.service_point, queueName: q.queue_name })))
+        // ถ้าหน้าเรียกคิวกำลังกรองอยู่ด้วยโหมดอื่นจาก cfg.upcomingQueueMode จะไปคำนวณใหม่ในบล็อก
+        // lxLiveFilter ด้านล่างแทน (queueRes.data ชุดนี้ดึงมาด้วย cfg.upcomingQueueMode เท่านั้น)
+        if (!lxLiveFilter) setLabXrayPending(computeLabXrayPending(queueRes.data, lxMap, cfg.upcomingQueueMode, labXrayScopeDepts))
         // Prewarm Edge TTS for upcoming queues × visible channels — eliminates delay on first call
         if (cfg.ttsEnabled && cfg.ttsSource === 'server') {
           const waiting = waitingAll
@@ -888,6 +934,12 @@ export default function QueueDisplayPage() {
           if (!r2.success) return
           const liveCfg = { ...cfg, upcomingQueueMode: liveFilterNow.mode as QDConfig['upcomingQueueMode'], filterDepts: liveFilterNow.filterDepts }
           setWaitingQueues(computeUpcomingQueues(liveCfg, r2.data, lastCalledRef.current?.department))
+        }).catch(() => {})
+      }
+      if (lxLiveFilter) {
+        getQueueList(labXrayScopeMode).then(r3 => {
+          if (!r3.success) return
+          setLabXrayPending(computeLabXrayPending(r3.data, lxMapRef.current, labXrayScopeMode, labXrayScopeDepts))
         }).catch(() => {})
       }
     }
@@ -1002,6 +1054,18 @@ export default function QueueDisplayPage() {
           const waitCfg = liveFilterNow ? { ...cfg, upcomingQueueMode: waitMode, filterDepts: liveFilterNow.filterDepts } : cfg
           setWaitingQueues(computeUpcomingQueues(waitCfg, r.data, lastCalledRef.current?.department))
         }).catch(() => {})
+        if (cfg.showLabXrayPanel) {
+          const lxLiveFilter = liveFilterRef.current
+          const lastCalledDept = lastCalledRef.current?.department
+          const labXrayScopeMode = (lxLiveFilter ? lxLiveFilter.mode : cfg.upcomingQueueMode) as QDConfig['upcomingQueueMode']
+          const labXrayScopeDepts = lxLiveFilter
+            ? lxLiveFilter.filterDepts
+            : (cfg.filterDepts.length > 0 ? cfg.filterDepts : (cfg.layout === 'vertical' ? [] : (lastCalledDept ? [lastCalledDept] : [])))
+          getQueueList(labXrayScopeMode).then(r => {
+            if (!r.success) return
+            setLabXrayPending(computeLabXrayPending(r.data, lxMapRef.current, labXrayScopeMode, labXrayScopeDepts))
+          }).catch(() => {})
+        }
       }, 800)
     })
     return off
@@ -1264,6 +1328,13 @@ export default function QueueDisplayPage() {
       if (!data.displayConfigId || !cfg.displayConfigId || data.displayConfigId !== cfg.displayConfigId) return
       if (!data.mode) return
       setLiveFilter({ mode: data.mode, filterDepts: data.filterDepts })
+      // แผง Lab/X-ray: ทุกเลย์เอาต์ที่เปิดแผงนี้ไว้ ต้องตามห้องตรวจที่หน้าเรียกคิวกำลังเลือกอยู่จริงทันที
+      if (cfg.showLabXrayPanel) {
+        getQueueList(data.mode as QDConfig['upcomingQueueMode']).then(r => {
+          if (!r.success) return
+          setLabXrayPending(computeLabXrayPending(r.data, lxMapRef.current, data.mode as QDConfig['upcomingQueueMode'], data.filterDepts))
+        }).catch(() => {})
+      }
       if (cfg.layout !== 'vertical') return
       getQueueList(data.mode as QDConfig['upcomingQueueMode']).then(r => {
         if (!r.success) return
@@ -1514,6 +1585,9 @@ export default function QueueDisplayPage() {
     const inDept = config.filterDepts.length === 0 || (!!q.department && config.filterDepts.includes(q.department))
     return inChannel && inDept
   })
+  // labXrayPending ถูกกรองตามขอบเขตห้องตรวจ (filterDepts หรือ auto-scope ตามแผนกที่เพิ่งเรียกล่าสุด)
+  // ไว้ตั้งแต่ตอนคำนวณใน poll effect แล้ว (เหมือน computeUpcomingQueues) — ใช้ได้ตรงๆ ไม่ต้องกรองซ้ำ
+  const filteredLabXrayPending = labXrayPending
 
   const fontFace = `'${config.font}', 'Sarabun', 'Tahoma', sans-serif`
   const animClass = { fade: 'anim-fade', slide: 'anim-slide', scale: 'anim-scale', bounce: 'anim-bounce' }[config.animationType]
@@ -2125,12 +2199,12 @@ export default function QueueDisplayPage() {
           {config.showLabXrayPanel && <div className="qd-right-section" style={{ background: config.labXrayPanelBg }}>
             <div className="qd-right-hd" style={{ background: config.labXrayPanelHeaderBg, color: config.labXrayPanelHeaderColor, fontSize: config.labXrayPanelHeaderFontSize }}>
               {config.labXrayPanelLabel}
-              {labXrayPending.length > 0 && (
-                <span className="qd-right-count">{labXrayPending.length}</span>
+              {filteredLabXrayPending.length > 0 && (
+                <span className="qd-right-count">{filteredLabXrayPending.length}</span>
               )}
             </div>
             <div className="qd-right-body">
-              {labXrayPending.length === 0 ? (
+              {filteredLabXrayPending.length === 0 ? (
                 <span className="qd-right-empty" style={{ fontSize: config.labXrayPanelEmptyFontSize, color: config.labXrayPanelEmptyColor }}>{config.labXrayPanelEmptyText}</span>
               ) : (() => {
                 const renderItem = (item: LabXrayPendingItem) => {
@@ -2151,14 +2225,14 @@ export default function QueueDisplayPage() {
                     </div>
                   )
                 }
-                const shouldScroll = config.labXrayPanelAutoScroll && labXrayPending.length > config.labXrayPanelMaxItems
+                const shouldScroll = config.labXrayPanelAutoScroll && filteredLabXrayPending.length > config.labXrayPanelMaxItems
                 if (!shouldScroll) {
-                  return <div className="qd-noshow-list">{labXrayPending.slice(0, config.labXrayPanelMaxItems).map(renderItem)}</div>
+                  return <div className="qd-noshow-list">{filteredLabXrayPending.slice(0, config.labXrayPanelMaxItems).map(renderItem)}</div>
                 }
                 return (
-                  <div className="qd-noshow-scroll-track" style={{ animationDuration: `${Math.max(1, config.labXrayPanelScrollSpeed) * labXrayPending.length}s` }}>
-                    <div className="qd-noshow-list">{labXrayPending.map(renderItem)}</div>
-                    <div className="qd-noshow-list" aria-hidden="true">{labXrayPending.map(item => renderItem({ ...item, vn: `${item.vn}-dup` }))}</div>
+                  <div className="qd-noshow-scroll-track" style={{ animationDuration: `${Math.max(1, config.labXrayPanelScrollSpeed) * filteredLabXrayPending.length}s` }}>
+                    <div className="qd-noshow-list">{filteredLabXrayPending.map(renderItem)}</div>
+                    <div className="qd-noshow-list" aria-hidden="true">{filteredLabXrayPending.map(item => renderItem({ ...item, vn: `${item.vn}-dup` }))}</div>
                   </div>
                 )
               })()}

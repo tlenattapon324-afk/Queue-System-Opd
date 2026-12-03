@@ -1762,20 +1762,27 @@ app.post('/api/display/clear', (req, res) => {
   res.json({ success: true })
 })
 
-// ─── API: Live ห้องตรวจ/โหมด filter sync (เรียกคิว → จอแสดงคิวแนวตั้ง) ───────────
-// หน้าเรียกคิวรายงานโหมด+ตัวกรองห้องตรวจที่กำลังดูอยู่ ให้จอแสดงคิว (เฉพาะเลย์เอาต์แนวตั้ง) ใช้
-// แทนค่าที่ตั้งไว้แบบ static ในหน้าตั้งค่าจอ — ทำให้ "กำลังจัดยา"/คิวที่รอเรียก ตรงกับที่กรองอยู่จริง
+// ─── API: Live ห้องตรวจ/โหมด filter sync (เรียกคิว → จอแสดงคิว) ───────────
+// หน้าเรียกคิวรายงานโหมด+ตัวกรองห้องตรวจที่กำลังดูอยู่ ให้จอแสดงคิวใช้แทนค่าที่ตั้งไว้แบบ static ใน
+// หน้าตั้งค่าจอ — ทำให้ "กำลังจัดยา"/คิวที่รอเรียก/แผง Lab-X-ray ตรงกับที่กรองอยู่จริง
+// เก็บค่าล่าสุดต่อ displayConfigId ไว้ในหน่วยความจำด้วย (ไม่ลงดิสก์ — เป็นสถานะชั่วคราวระดับวัน) เพราะ
+// broadcast ส่งให้เฉพาะจอที่ "กำลังฟังอยู่ตอนนั้น" เท่านั้น จอที่เพิ่งเปิด/รีเฟรชทีหลัง (หลังจากหน้าเรียก
+// คิวตั้งค่าไปแล้วโดยไม่ได้เปลี่ยนอะไรอีก) จะไม่มีทางรู้ค่าที่กรองอยู่จริงเลยถ้าไม่มี endpoint นี้ให้ดึง
+const lastFilterSyncByDisplay = {}
 app.post('/api/display/filter-sync', (req, res) => {
   const { displayConfigId, mode, filterDepts } = req.body
-  broadcast({
-    type: 'queue:filterSync',
-    data: {
-      displayConfigId: displayConfigId || null,
-      mode: mode || null,
-      filterDepts: Array.isArray(filterDepts) ? filterDepts : []
-    }
-  })
+  const data = {
+    displayConfigId: displayConfigId || null,
+    mode: mode || null,
+    filterDepts: Array.isArray(filterDepts) ? filterDepts : []
+  }
+  if (data.displayConfigId) lastFilterSyncByDisplay[data.displayConfigId] = data
+  broadcast({ type: 'queue:filterSync', data })
   res.json({ success: true })
+})
+
+app.get('/api/display/filter-sync/:displayConfigId', (req, res) => {
+  res.json({ success: true, data: lastFilterSyncByDisplay[req.params.displayConfigId] || null })
 })
 
 // ─── QD default config (persisted system default) ────────────────────────────

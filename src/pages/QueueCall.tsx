@@ -851,6 +851,9 @@ export default function QueueCallPage() {
     if (!lx) return null
     if (lx.confirm_report === 'Y') return 'ready'
     if (lx.lab_receive === 'Y') return 'received'
+    // lx มีค่าอยู่ได้จากเหตุผลอื่นล้วนๆ (เช่น med_count/supply_count > 0) โดยไม่ได้สั่ง lab เลยก็ได้ —
+    // ต้องเช็ค lab_ordered จริงก่อน ไม่งั้นจะติดป้าย "สั่ง" ปลอมทุกคิวที่มีแค่รายการยา/เวชภัณฑ์
+    if (!lx.lab_ordered) return null
     return 'ordered'
   }
 
@@ -1987,6 +1990,10 @@ export default function QueueCallPage() {
                         {(() => { const lx = labXrayMap[q.vn]
                           if (!lx) return null
                           const { confirm_report, lab_receive } = lx
+                          // lx อาจมีค่าอยู่จากเหตุผลอื่นล้วนๆ (เช่น med_count/supply_count > 0) โดยไม่ได้
+                          // สั่ง lab เลยก็ได้ — ต้องเช็ค lab_ordered ก่อนไม่งั้นจะโชว์ "สั่ง" ปลอมทุกคิวที่
+                          // มีแค่รายการยา/เวชภัณฑ์ (ผลออก/รับแล้วยังโชว์ได้ปกติเพราะนั่นคือสั่งแล้วจริง)
+                          if (!confirm_report && !lab_receive && !lx.lab_ordered) return null
                           if (confirm_report === 'Y') return (
                             <span className="lab-icon lab-icon-ready" title="ผล Lab ออกแล้ว">
                               <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M9 3h6v7l3 5H6l3-5V3z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"/><path d="M6 18h12" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/><circle cx="10" cy="15" r="1" fill="currentColor"/><circle cx="14" cy="13" r="1" fill="currentColor"/></svg>
