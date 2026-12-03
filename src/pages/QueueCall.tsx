@@ -518,6 +518,13 @@ export default function QueueCallPage() {
   const doCall = async (queue: QueueRow) => {
     // A queue parked in a board channel is called into that channel; anything else uses the selected ช่องบริการ.
     const sp = channelByKey.get(queueKeyOf(queue)) || currentSpName
+    // ไม่ได้เลือกจอแสดงคิว ("— ทั่วไป —") → ห้ามเรียก กันเรียกพลาดแล้วไม่มีจอไหนแสดงผล/ประกาศเสียงให้คนไข้เห็น
+    if (!selectedDisplayId) {
+      const r = callNextBtnRef.current?.getBoundingClientRect()
+      setCheckDisplayPopup({ queueNo: queue.queue_slot ?? queue.queue_no ?? '?', sp, px: r ? r.right + 12 : 320, py: r ? r.top + r.height / 2 : 200 })
+      setTimeout(() => setCheckDisplayPopup(null), 4000)
+      return
+    }
     // Main page is calling — clear mini flag so opener does NOT refocus mini
     ;(window as any).__miniCalledAt = null
     // ตรวจว่าจอที่เลือกกรองแผนก และแผนกคนไข้ไม่ตรง → ห้ามเรียก (ใช้ state ที่ sync แล้ว)
@@ -558,11 +565,6 @@ export default function QueueCallPage() {
             ? { ...q, status: 'calling' as QueueStatus, service_point: sp }
             : q
         ))
-        if (!selectedDisplayId) {
-          const r = callNextBtnRef.current?.getBoundingClientRect()
-          setCheckDisplayPopup({ queueNo: calledNo, sp: sp, px: r ? r.right + 12 : 320, py: r ? r.top + r.height / 2 : 200 })
-          setTimeout(() => setCheckDisplayPopup(null), 4000)
-        }
       } else {
         setQuickCallMsg({ ok: false, text: res.message || 'เรียกคิวไม่สำเร็จ' })
         setTimeout(() => setQuickCallMsg(null), 3000)
@@ -613,6 +615,12 @@ export default function QueueCallPage() {
     const sp = callingRow?.service_point || currentCalled?.servicePoint || currentSpName
     const identifier = (callingRow ? (callingRow.queue_slot || callingRow.vn) : null)
       ?? lastCalledVnRef.current ?? String(currentCalled?.queueNo ?? '')
+    if (!selectedDisplayId) {
+      const r = callNextBtnRef.current?.getBoundingClientRect()
+      setCheckDisplayPopup({ queueNo: String(callingRow?.queue_slot || callingRow?.queue_no || currentCalled?.queueNo || '?'), sp, px: r ? r.right + 12 : 320, py: r ? r.top + r.height / 2 : 200 })
+      setTimeout(() => setCheckDisplayPopup(null), 4000)
+      return
+    }
     setCallingId('__recall__')
     try {
       const res = await callQueue(identifier, sp, mode, selectedDisplayId || undefined, repeatAnnounce)
@@ -2087,6 +2095,9 @@ export default function QueueCallPage() {
                         <span className={`qc-visit-badge ${q.ist_name?.includes('นัด') ? 'vb-appt' : 'vb-walk'}`}>
                           {q.ist_name || '—'}
                         </span>
+                        {q.visit_type === 'appt' && q.appt_time && (
+                          <div className="qc-appt-time">เวลานัด : {String(q.appt_time).slice(0, 5)}</div>
+                        )}
                         {q.ost_name && (
                           <div className="qc-ost-label">ส่งต่อ : {q.ost_name}</div>
                         )}
@@ -2268,7 +2279,7 @@ export default function QueueCallPage() {
             <div className="qc-check-display-icon">🖥️</div>
             <div className="qc-check-display-no">{checkDisplayPopup.queueNo}</div>
             <div className="qc-check-display-sp">{checkDisplayPopup.sp}</div>
-            <div className="qc-check-display-msg">กรุณาตรวจสอบจุดแสดงคิว</div>
+            <div className="qc-check-display-msg">ยังไม่ได้เลือกจอแสดงคิว — กรุณาเลือกจอก่อนเรียกคิว</div>
           </div>
         </div>
       )}

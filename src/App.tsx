@@ -9,6 +9,7 @@ import QueueDisplayPage from './pages/QueueDisplay'
 import DisplayConfigsPage from './pages/DisplayConfigs'
 import QueueHistoryPage from './pages/QueueHistory'
 import AppSettingsPage from './pages/AppSettings'
+import QueueMonitorPage from './pages/QueueMonitor'
 
 function AppLayout() {
   return (
@@ -34,6 +35,7 @@ export default function App() {
           <Route path="/main" element={<MainPage />} />
           <Route path="/queue-call" element={<QueueCallPage />} />
           <Route path="/queue-history" element={<QueueHistoryPage />} />
+          <Route path="/queue-monitor" element={<QueueMonitorPage />} />
           <Route path="/display-configs" element={<DisplayConfigsPage />} />
           <Route path="/app-settings" element={<AppSettingsPage />} />
           <Route path="/settings" element={<ConnectionSettingsPage />} />

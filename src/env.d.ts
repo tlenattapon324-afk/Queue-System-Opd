@@ -24,6 +24,8 @@ interface QueueItem {
   visit_type: string
   doctor_name?: string | null
   clinic_name?: string | null
+  // เวลานัดหมาย (oapp.nexttime) — มีค่าเฉพาะคนไข้นัด (visit_type === 'appt')
+  appt_time?: string | null
   ist_name?: string | null
   ost_name?: string | null
   priority_id?: string | null

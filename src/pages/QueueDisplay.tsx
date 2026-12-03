@@ -1,11 +1,18 @@
 import { useState, useEffect, useRef } from 'react'
 import {
   onDisplayConfig, onQueueCalled, onQueueStatusChanged, onQueueAudio, onQueueClear, onQueueFilterSync, updateDisplayConfig,
-  getSystemFonts, getServicePoints, getCallsToday, getQueueList,
+  getSystemFonts, getServicePoints, getCallsToday, getQueueList, getLabXray,
   getQDDefaultConfig, saveQDDefaultConfig, getTTSVoices, getDisplayConfigById, updateDisplayConfigItem,
   getDisplayQDConfig, saveDisplayQDConfig, previewServerTTS, prewarmTTS,
   type CallEntry
 } from '../lib/api'
+
+interface LabXrayPendingItem {
+  vn: string
+  queueNo: string
+  servicePoint: string
+  queueName: string
+}
 import './QueueDisplay.css'
 
 interface QDConfig {
@@ -144,6 +151,22 @@ interface QDConfig {
   // when everything already fits, the list just stays put even with this enabled.
   rightPanelAutoScroll: boolean
   rightPanelScrollSpeed: number
+  // แผงคนไข้รอผล Lab/X-ray (ด้านขวา) — เมื่อเปิดพร้อมกับแผงเรียกแล้วไม่มา จะแบ่งพื้นที่ครึ่งหนึ่งของกันละกัน
+  showLabXrayPanel: boolean
+  labXrayPanelBg: string
+  labXrayPanelLabel: string
+  labXrayPanelHeaderBg: string
+  labXrayPanelHeaderColor: string
+  labXrayPanelHeaderFontSize: number
+  labXrayPanelQueueColor: string
+  labXrayPanelFontSize: number
+  labXrayPanelMaxItems: number
+  labXrayPanelEmptyText: string
+  labXrayPanelEmptyFontSize: number
+  labXrayPanelEmptyColor: string
+  labXrayPanelAutoScroll: boolean
+  labXrayPanelScrollSpeed: number // seconds per ITEM (not per full loop) — same scale-invariant semantics as vtWaitingScrollSpeed
+  labXrayItemHeight: number
   // Font / animation
   font: string
   fontSize: number
@@ -182,6 +205,8 @@ interface QDConfig {
   // Per-column "ช่องบริการ" header text override — key is column number (1-based) as string;
   // falls back to colSpHeader when a column has no override set.
   columnHeaderText: Record<string, string>
+  // Per-column "แสดงคิว" header text override — same key convention; falls back to colQueueHeader.
+  columnQueueHeaderText: Record<string, string>
   // Display identity (set from URL ?id=)
   displayConfigId: string
   displayConfigName: string
@@ -309,6 +334,21 @@ const DEFAULT: QDConfig = {
   rightPanelEmptyColor: '#555555',
   rightPanelAutoScroll: false,
   rightPanelScrollSpeed: 20,
+  showLabXrayPanel: false,
+  labXrayPanelBg: '#2a1a00',
+  labXrayPanelLabel: 'รอผล Lab/X-ray',
+  labXrayPanelHeaderBg: '#7a4a00',
+  labXrayPanelHeaderColor: '#ffffff',
+  labXrayPanelHeaderFontSize: 19,
+  labXrayPanelQueueColor: '#ffb74d',
+  labXrayPanelFontSize: 8,
+  labXrayPanelMaxItems: 10,
+  labXrayPanelEmptyText: 'ไม่มีรายการ',
+  labXrayPanelEmptyFontSize: 16,
+  labXrayPanelEmptyColor: '#555555',
+  labXrayPanelAutoScroll: false,
+  labXrayPanelScrollSpeed: 3,
+  labXrayItemHeight: 80,
   font: 'Sarabun',
   fontSize: 8,
   animationType: 'scale',
@@ -336,6 +376,7 @@ const DEFAULT: QDConfig = {
   spRows: {},
   columnColors: {},
   columnHeaderText: {},
+  columnQueueHeaderText: {},
   displayConfigId: '',
   displayConfigName: '',
   displayChannels: [],
@@ -380,6 +421,7 @@ function fixConfig(merged: Record<string, unknown>): QDConfig {
   if (typeof result.spRows !== 'object' || Array.isArray(result.spRows)) result.spRows = {}
   if (typeof result.columnColors !== 'object' || Array.isArray(result.columnColors)) result.columnColors = {}
   if (typeof result.columnHeaderText !== 'object' || Array.isArray(result.columnHeaderText)) result.columnHeaderText = {}
+  if (typeof result.columnQueueHeaderText !== 'object' || Array.isArray(result.columnQueueHeaderText)) result.columnQueueHeaderText = {}
   if (result.layout !== 'table' && result.layout !== 'callboard' && result.layout !== 'vertical') result.layout = 'table'
   if (typeof result.upcomingCount !== 'number' || result.upcomingCount < 1) result.upcomingCount = DEFAULT.upcomingCount
   if (typeof result.vtCalledCount !== 'number' || result.vtCalledCount < 1) result.vtCalledCount = DEFAULT.vtCalledCount
@@ -415,6 +457,7 @@ function fixConfig(merged: Record<string, unknown>): QDConfig {
   if (typeof result.vtNoShowScrollSpeed !== 'number' || result.vtNoShowScrollSpeed <= 0) result.vtNoShowScrollSpeed = DEFAULT.vtNoShowScrollSpeed
   if (typeof result.vtWaitingFontSize !== 'number' || result.vtWaitingFontSize <= 0) result.vtWaitingFontSize = DEFAULT.vtWaitingFontSize
   if (typeof result.vtWaitingMaxItems !== 'number' || result.vtWaitingMaxItems < 1) result.vtWaitingMaxItems = DEFAULT.vtWaitingMaxItems
+  if (typeof result.labXrayPanelMaxItems !== 'number' || result.labXrayPanelMaxItems < 1) result.labXrayPanelMaxItems = DEFAULT.labXrayPanelMaxItems
   if (typeof result.vtWaitingItemHeight !== 'number' || result.vtWaitingItemHeight <= 0) result.vtWaitingItemHeight = DEFAULT.vtWaitingItemHeight
   if (typeof result.cbFontSize1 !== 'number' || result.cbFontSize1 <= 0) result.cbFontSize1 = DEFAULT.cbFontSize1
   if (typeof result.cbFontSize2 !== 'number' || result.cbFontSize2 <= 0) result.cbFontSize2 = DEFAULT.cbFontSize2
@@ -543,6 +586,7 @@ export default function QueueDisplayPage() {
   // Track call order — most recently called SP moves to top of display
   const [spCallOrder, setSpCallOrder] = useState<string[]>([])
   const [noShowQueues, setNoShowQueues] = useState<CallEntry[]>([])
+  const [labXrayPending, setLabXrayPending] = useState<LabXrayPendingItem[]>([])
   // Callboard layout: most recently called queue (across all channels) + upcoming/waiting preview
   const [lastCalled, setLastCalled] = useState<{ sp: string; queueNo: string; queueName: string; department?: string; animKey: number } | null>(null)
   const lastCalledRef = useRef(lastCalled)
@@ -783,9 +827,10 @@ export default function QueueDisplayPage() {
           if (dcfg.name) document.title = `จอ: ${dcfg.name} — Queue OPD`
         }).catch(() => {})
       }
-      const [calls, queueRes] = await Promise.all([
+      const [calls, queueRes, lxMap] = await Promise.all([
         getCallsToday(),
-        getQueueList(cfg.upcomingQueueMode).catch(() => ({ success: false, data: [] }))
+        getQueueList(cfg.upcomingQueueMode).catch(() => ({ success: false, data: [] })),
+        getLabXray()
       ])
       setNoShowQueues(calls.filter((c: CallEntry) => c.status === 'skip' && !c.clearedFromDisplay))
       // จอแนวตั้ง + มีหน้าเรียกคิวรายงานตัวกรองสดเข้ามา (ห้องตรวจ/โหมดที่กำลังกรองอยู่จริง) — ใช้ค่านั้น
@@ -795,6 +840,17 @@ export default function QueueDisplayPage() {
       if (queueRes.success) {
         const waitingAll = computeUpcomingQueues(cfg, queueRes.data, lastCalledRef.current?.department)
         if (!liveFilterNow) setWaitingQueues(waitingAll)
+        // คนไข้ที่สั่ง lab/x-ray ไว้แต่ผลยังไม่ออก — ใช้ flag lab_ordered/xray_ordered ที่มี guard
+        // "ไม่ได้สั่งเลยต้องไม่ติด" ถูกต้องแล้ว (ไม่ยืมพฤติกรรม labStatusOf เดิมของหน้าเรียกคิวที่ยังไม่มี guard นี้)
+        setLabXrayPending(queueRes.data
+          .filter((q: QueueItem) => {
+            const lx = lxMap[q.vn]
+            if (!lx) return false
+            const labPending = lx.lab_ordered && lx.confirm_report !== 'Y'
+            const xrayPending = lx.xray_ordered && lx.xray_confirm_radiology !== 'Y'
+            return labPending || xrayPending
+          })
+          .map((q: QueueItem) => ({ vn: q.vn, queueNo: q.queue_slot || q.queue_no, servicePoint: q.service_point, queueName: q.queue_name })))
         // Prewarm Edge TTS for upcoming queues × visible channels — eliminates delay on first call
         if (cfg.ttsEnabled && cfg.ttsSource === 'server') {
           const waiting = waitingAll
@@ -1469,6 +1525,7 @@ export default function QueueDisplayPage() {
     // เหลือ 1 คอลัมน์ ไม่ควรให้ค่าที่เคยตั้งไว้ตอนทดลองหลายคอลัมน์มาทับสีส่วนกลางแบบมองไม่เห็นที่มา
     const colColor = config.numColumns > 1 ? config.columnColors[String(colIdx + 1)] : undefined
     const colHeaderText = config.columnHeaderText[String(colIdx + 1)] || config.colSpHeader
+    const colQueueHeaderText = config.columnQueueHeaderText[String(colIdx + 1)] || config.colQueueHeader
     return (
     <div key={colIdx} className="qd-main" style={{ position: 'relative', borderRight: border }}>
       {config.spColumnVisible && colIdx === 0 && (
@@ -1486,7 +1543,7 @@ export default function QueueDisplayPage() {
               <span className="qd-th-queue-split-half">คิวนัด</span>
               <span className="qd-th-queue-split-half">คิวไม่นัด</span>
             </div>
-          ) : config.colQueueHeader}
+          ) : colQueueHeaderText}
         </div>
       </div>
       <div className="qd-tbody">
@@ -1653,6 +1710,7 @@ export default function QueueDisplayPage() {
           ) : columnGroups.map((sps, colIdx) => {
             const colColor = config.numColumns > 1 ? config.columnColors[String(colIdx + 1)] : undefined
             const colHeaderText = config.columnHeaderText[String(colIdx + 1)] || config.colSpHeader
+            const colQueueHeaderText = config.columnQueueHeaderText[String(colIdx + 1)] || config.colQueueHeader
             return (
             <div className="qd-cb2-col" key={colIdx} style={{ position: 'relative' }}>
               {colIdx === 0 && (
@@ -1668,7 +1726,7 @@ export default function QueueDisplayPage() {
                       <span className="qd-th-queue-split-half">คิวนัด</span>
                       <span className="qd-th-queue-split-half">คิวไม่นัด</span>
                     </div>
-                  ) : config.colQueueHeader}
+                  ) : colQueueHeaderText}
                 </div>
               </div>
               <div className="qd-cb2-wrap">
@@ -1979,6 +2037,14 @@ export default function QueueDisplayPage() {
           >
             {config.showNoShowPanel ? '🔴' : '⚫'} ไม่มา
           </button>
+          {config.layout !== 'vertical' && <button
+            className={`qd-hdr-btn${config.showLabXrayPanel ? ' on' : ''}`}
+            onClick={() => setConfig(c => ({ ...c, showLabXrayPanel: !c.showLabXrayPanel }))}
+            title={config.showLabXrayPanel ? 'ซ่อนรอผล Lab/X-ray' : 'แสดงรอผล Lab/X-ray'}
+            style={{ background: config.showLabXrayPanel ? 'rgba(255,167,38,0.25)' : 'rgba(255,255,255,0.1)' }}
+          >
+            {config.showLabXrayPanel ? '🧪' : '⚫'} Lab/Xray
+          </button>}
           <button
             className="qd-hdr-btn"
             onClick={toggleFullscreen}
@@ -2003,57 +2069,101 @@ export default function QueueDisplayPage() {
         {/* ── Right panel: เรียกแล้วไม่มา (ตาราง/บอร์ดเรียกคิวเท่านั้น — จอแนวตั้งแยกแสดงต่อช่องในกล่อง
              ช่องบริการเองแล้ว ใช้ field ชุด vtNoShowXXX ของตัวเอง ไม่ใช้พาเนลรวมนี้ เพื่อไม่ให้การ
              ปรับแต่งที่จอแนวตั้งกระทบเลย์เอาต์อื่นที่ใช้พาเนลรวมนี้ร่วมกัน) ── */}
-        {config.layout !== 'vertical' && config.showNoShowPanel && <div
+        {config.layout !== 'vertical' && (config.showNoShowPanel || config.showLabXrayPanel) && <div
           className="qd-right"
-          style={{ background: config.rightPanelBg, width: config.rightPanelWidth, minWidth: config.rightPanelWidth }}
+          style={{ width: config.rightPanelWidth, minWidth: config.rightPanelWidth }}
         >
-          <div className="qd-right-hd" style={{ background: config.rightPanelHeaderBg, color: config.rightPanelHeaderColor, fontSize: config.rightPanelHeaderFontSize }}>
-            {config.rightPanelLabel}
-            {filteredNoShow.length > 0 && (
-              <span className="qd-right-count">{filteredNoShow.length}</span>
-            )}
-          </div>
-          <div className="qd-right-body">
-            {filteredNoShow.length === 0 ? (
-              <span className="qd-right-empty" style={{ fontSize: config.rightPanelEmptyFontSize, color: config.rightPanelEmptyColor }}>{config.rightPanelEmptyText}</span>
-            ) : (() => {
-              const sorted = [...filteredNoShow].sort((a, b) => (b.calledAt || '').localeCompare(a.calledAt || ''))
-              const renderItem = (item: CallEntry) => {
-                const badge = extractBadge(item.queueNo)
+          {config.showNoShowPanel && <div className="qd-right-section" style={{ background: config.rightPanelBg }}>
+            <div className="qd-right-hd" style={{ background: config.rightPanelHeaderBg, color: config.rightPanelHeaderColor, fontSize: config.rightPanelHeaderFontSize }}>
+              {config.rightPanelLabel}
+              {filteredNoShow.length > 0 && (
+                <span className="qd-right-count">{filteredNoShow.length}</span>
+              )}
+            </div>
+            <div className="qd-right-body">
+              {filteredNoShow.length === 0 ? (
+                <span className="qd-right-empty" style={{ fontSize: config.rightPanelEmptyFontSize, color: config.rightPanelEmptyColor }}>{config.rightPanelEmptyText}</span>
+              ) : (() => {
+                const sorted = [...filteredNoShow].sort((a, b) => (b.calledAt || '').localeCompare(a.calledAt || ''))
+                const renderItem = (item: CallEntry) => {
+                  const badge = extractBadge(item.queueNo)
+                  return (
+                    <div key={item.vn} className="qd-noshow-item"
+                      style={{ height: config.noShowItemHeight, minHeight: config.noShowItemHeight }}>
+                      <div className="qd-noshow-queue">
+                        {badge && <span className="qd-right-badge">{badge}</span>}
+                        <span className="qd-noshow-no" style={{ color: config.rightPanelQueueColor, fontSize: `${config.rightPanelFontSize}vw` }}>
+                          {item.queueNo}
+                        </span>
+                      </div>
+                      <div className="qd-noshow-meta">
+                        <span className="qd-noshow-sp-badge">{item.servicePoint}</span>
+                        <span className="qd-noshow-time">{item.calledAt}</span>
+                      </div>
+                    </div>
+                  )
+                }
+                // "จำนวนแสดงสูงสุด" is the window size (how many the screen is sized to hold at
+                // once). Scrolling kicks in exactly when there are more no-show entries than that —
+                // never when everything already fits within the configured window.
+                const shouldScroll = config.rightPanelAutoScroll && sorted.length > config.rightPanelMaxItems
+                if (!shouldScroll) {
+                  return <div className="qd-noshow-list">{sorted.slice(0, config.rightPanelMaxItems).map(renderItem)}</div>
+                }
+                // Seamless vertical loop: render the full list twice back-to-back and animate
+                // translateY from 0 to -50% (the point where copy #2 lines up with where copy #1
+                // started), so the loop restart is invisible.
                 return (
-                  <div key={item.vn} className="qd-noshow-item"
-                    style={{ height: config.noShowItemHeight, minHeight: config.noShowItemHeight }}>
-                    <div className="qd-noshow-queue">
-                      {badge && <span className="qd-right-badge">{badge}</span>}
-                      <span className="qd-noshow-no" style={{ color: config.rightPanelQueueColor, fontSize: `${config.rightPanelFontSize}vw` }}>
-                        {item.queueNo}
-                      </span>
-                    </div>
-                    <div className="qd-noshow-meta">
-                      <span className="qd-noshow-sp-badge">{item.servicePoint}</span>
-                      <span className="qd-noshow-time">{item.calledAt}</span>
-                    </div>
+                  <div className="qd-noshow-scroll-track" style={{ animationDuration: `${config.rightPanelScrollSpeed}s` }}>
+                    <div className="qd-noshow-list">{sorted.map(renderItem)}</div>
+                    <div className="qd-noshow-list" aria-hidden="true">{sorted.map(item => renderItem({ ...item, vn: `${item.vn}-dup` }))}</div>
                   </div>
                 )
-              }
-              // "จำนวนแสดงสูงสุด" is the window size (how many the screen is sized to hold at
-              // once). Scrolling kicks in exactly when there are more no-show entries than that —
-              // never when everything already fits within the configured window.
-              const shouldScroll = config.rightPanelAutoScroll && sorted.length > config.rightPanelMaxItems
-              if (!shouldScroll) {
-                return <div className="qd-noshow-list">{sorted.slice(0, config.rightPanelMaxItems).map(renderItem)}</div>
-              }
-              // Seamless vertical loop: render the full list twice back-to-back and animate
-              // translateY from 0 to -50% (the point where copy #2 lines up with where copy #1
-              // started), so the loop restart is invisible.
-              return (
-                <div className="qd-noshow-scroll-track" style={{ animationDuration: `${config.rightPanelScrollSpeed}s` }}>
-                  <div className="qd-noshow-list">{sorted.map(renderItem)}</div>
-                  <div className="qd-noshow-list" aria-hidden="true">{sorted.map(item => renderItem({ ...item, vn: `${item.vn}-dup` }))}</div>
-                </div>
-              )
-            })()}
-          </div>
+              })()}
+            </div>
+          </div>}
+          {config.showLabXrayPanel && <div className="qd-right-section" style={{ background: config.labXrayPanelBg }}>
+            <div className="qd-right-hd" style={{ background: config.labXrayPanelHeaderBg, color: config.labXrayPanelHeaderColor, fontSize: config.labXrayPanelHeaderFontSize }}>
+              {config.labXrayPanelLabel}
+              {labXrayPending.length > 0 && (
+                <span className="qd-right-count">{labXrayPending.length}</span>
+              )}
+            </div>
+            <div className="qd-right-body">
+              {labXrayPending.length === 0 ? (
+                <span className="qd-right-empty" style={{ fontSize: config.labXrayPanelEmptyFontSize, color: config.labXrayPanelEmptyColor }}>{config.labXrayPanelEmptyText}</span>
+              ) : (() => {
+                const renderItem = (item: LabXrayPendingItem) => {
+                  const badge = extractBadge(item.queueNo)
+                  return (
+                    <div key={item.vn} className="qd-noshow-item"
+                      style={{ height: config.labXrayItemHeight, minHeight: config.labXrayItemHeight }}>
+                      <div className="qd-noshow-queue">
+                        {badge && <span className="qd-right-badge">{badge}</span>}
+                        <span className="qd-noshow-no" style={{ color: config.labXrayPanelQueueColor, fontSize: `${config.labXrayPanelFontSize}vw` }}>
+                          {item.queueNo}
+                        </span>
+                      </div>
+                      <div className="qd-noshow-meta">
+                        <span className="qd-noshow-sp-badge">{item.servicePoint}</span>
+                        <span className="qd-noshow-time">{item.queueName}</span>
+                      </div>
+                    </div>
+                  )
+                }
+                const shouldScroll = config.labXrayPanelAutoScroll && labXrayPending.length > config.labXrayPanelMaxItems
+                if (!shouldScroll) {
+                  return <div className="qd-noshow-list">{labXrayPending.slice(0, config.labXrayPanelMaxItems).map(renderItem)}</div>
+                }
+                return (
+                  <div className="qd-noshow-scroll-track" style={{ animationDuration: `${Math.max(1, config.labXrayPanelScrollSpeed) * labXrayPending.length}s` }}>
+                    <div className="qd-noshow-list">{labXrayPending.map(renderItem)}</div>
+                    <div className="qd-noshow-list" aria-hidden="true">{labXrayPending.map(item => renderItem({ ...item, vn: `${item.vn}-dup` }))}</div>
+                  </div>
+                )
+              })()}
+            </div>
+          </div>}
         </div>}
       </div>
 
@@ -2752,6 +2862,11 @@ export default function QueueDisplayPage() {
                             placeholder={config.colSpHeader}
                             onChange={e => setConfig(c => ({ ...c, columnHeaderText: { ...c.columnHeaderText, [colKey]: e.target.value } }))} />
                         </SRow>
+                        <SRow label="หัวข้อ แสดงคิว">
+                          <input className="input" value={config.columnQueueHeaderText[colKey] || ''}
+                            placeholder={config.colQueueHeader}
+                            onChange={e => setConfig(c => ({ ...c, columnQueueHeaderText: { ...c.columnQueueHeaderText, [colKey]: e.target.value } }))} />
+                        </SRow>
                         <SRow label="สีพื้นช่องบริการ">
                           <CInput value={cc.spBg || config.spColumnBg} onChange={v => setCC({ spBg: v })} />
                         </SRow>
@@ -2783,6 +2898,10 @@ export default function QueueDisplayPage() {
                    ด้านบนแทน ไม่ใช้พาเนลรวมนี้ ซ่อนไว้กันสับสนว่าปรับแล้วทำไมไม่เห็นผล) ── */}
               {config.layout !== 'vertical' && <>
               <SSec>แผงเรียกแล้วไม่มา (ด้านขวา)</SSec>
+              <SRow label="เปิด/ปิดการแสดง" hint='ปุ่ม "🔴 ไม่มา" ที่หัวจอ ควบคุมค่านี้เช่นกัน'>
+                <Tog checked={config.showNoShowPanel} onChange={v => setConfig(c => ({ ...c, showNoShowPanel: v }))} />
+              </SRow>
+              {config.showNoShowPanel && <>
               <SRow label="ป้ายกำกับ">
                 <input className="input" value={config.rightPanelLabel}
                   onChange={e => setConfig(c => ({ ...c, rightPanelLabel: e.target.value }))} />
@@ -2846,6 +2965,74 @@ export default function QueueDisplayPage() {
               <SRow label="สีตัวอักษร (ไม่มีรายการ)">
                 <CInput value={config.rightPanelEmptyColor} onChange={v => setConfig(c => ({ ...c, rightPanelEmptyColor: v }))} />
               </SRow>
+              </>}
+
+              {/* ── แผงรอผล Lab/X-ray (ด้านขวา) — แบ่งพื้นที่ครึ่งหนึ่งกับแผงเรียกแล้วไม่มาข้างบน
+                   เมื่อเปิดทั้งคู่พร้อมกัน (ดูปุ่มลัด "🧪 Lab/Xray" ที่หัวจอด้วย) ── */}
+              <SSec>แผงรอผล Lab/X-ray (ด้านขวา)</SSec>
+              <SRow label="เปิด/ปิดการแสดง" hint='ปุ่ม "🧪 Lab/Xray" ที่หัวจอ ควบคุมค่านี้เช่นกัน'>
+                <Tog checked={config.showLabXrayPanel} onChange={v => setConfig(c => ({ ...c, showLabXrayPanel: v }))} />
+              </SRow>
+              {config.showLabXrayPanel && <>
+              <SRow label="ป้ายกำกับ">
+                <input className="input" value={config.labXrayPanelLabel}
+                  onChange={e => setConfig(c => ({ ...c, labXrayPanelLabel: e.target.value }))} />
+              </SRow>
+              <SRow label={`ขนาดตัวเลขหลัก: ${config.labXrayPanelFontSize}vw`}>
+                <input type="range" min="2" max="20" step="0.5" value={config.labXrayPanelFontSize}
+                  onChange={e => setConfig(c => ({ ...c, labXrayPanelFontSize: Number(e.target.value) }))}
+                  className="qd-slider" />
+              </SRow>
+              <SRow label={`จำนวนแสดงสูงสุด: ${config.labXrayPanelMaxItems} รายการ${config.labXrayPanelAutoScroll ? ' (เกินนี้จะเลื่อนวน)' : ''}`}>
+                <input type="range" min="1" max="20" step="1" value={config.labXrayPanelMaxItems}
+                  onChange={e => setConfig(c => ({ ...c, labXrayPanelMaxItems: Number(e.target.value) }))}
+                  className="qd-slider" />
+              </SRow>
+              <SRow label="เลื่อนวนอัตโนมัติเมื่อรายการล้นจอ">
+                <Tog checked={config.labXrayPanelAutoScroll} onChange={v => setConfig(c => ({ ...c, labXrayPanelAutoScroll: v }))} />
+              </SRow>
+              {config.labXrayPanelAutoScroll && (
+                <SRow label={`ความเร็วเลื่อน: ${config.labXrayPanelScrollSpeed} วินาที/รายการ`} hint="คือเวลาที่แต่ละรายการเลื่อนผ่านจอ — ค่าเดียวกันนี้จะช้าเท่าเดิมเสมอ ไม่ว่ารายการจะมีกี่รายการก็ตาม">
+                  <input type="range" min="0.5" max="30" step="0.5" value={Math.min(config.labXrayPanelScrollSpeed, 30)}
+                    onChange={e => setConfig(c => ({ ...c, labXrayPanelScrollSpeed: Number(e.target.value) }))}
+                    className="qd-slider" />
+                </SRow>
+              )}
+              <SRow label={`ความสูงต่อรายการ: ${config.labXrayItemHeight}px`}>
+                <input type="range" min="40" max="200" step="4" value={config.labXrayItemHeight}
+                  onChange={e => setConfig(c => ({ ...c, labXrayItemHeight: Number(e.target.value) }))}
+                  className="qd-slider" />
+              </SRow>
+              <SRow label="สีพื้นหลัง">
+                <CInput value={config.labXrayPanelBg} onChange={v => setConfig(c => ({ ...c, labXrayPanelBg: v }))} />
+              </SRow>
+              <SRow label="สีพื้นหัว">
+                <CInput value={config.labXrayPanelHeaderBg} onChange={v => setConfig(c => ({ ...c, labXrayPanelHeaderBg: v }))} />
+              </SRow>
+              <SRow label="สีข้อความหัว">
+                <CInput value={config.labXrayPanelHeaderColor} onChange={v => setConfig(c => ({ ...c, labXrayPanelHeaderColor: v }))} />
+              </SRow>
+              <SRow label={`ขนาดตัวอักษรหัว: ${config.labXrayPanelHeaderFontSize}px`}>
+                <input type="range" min="10" max="48" step="1" value={config.labXrayPanelHeaderFontSize}
+                  onChange={e => setConfig(c => ({ ...c, labXrayPanelHeaderFontSize: Number(e.target.value) }))}
+                  className="qd-slider" />
+              </SRow>
+              <SRow label="สีตัวเลขคิว">
+                <CInput value={config.labXrayPanelQueueColor} onChange={v => setConfig(c => ({ ...c, labXrayPanelQueueColor: v }))} />
+              </SRow>
+              <SRow label="ข้อความเมื่อไม่มีรายการ">
+                <input className="input" value={config.labXrayPanelEmptyText}
+                  onChange={e => setConfig(c => ({ ...c, labXrayPanelEmptyText: e.target.value }))} />
+              </SRow>
+              <SRow label={`ขนาดตัวอักษร (ไม่มีรายการ): ${config.labXrayPanelEmptyFontSize}px`}>
+                <input type="range" min="10" max="48" step="1" value={config.labXrayPanelEmptyFontSize}
+                  onChange={e => setConfig(c => ({ ...c, labXrayPanelEmptyFontSize: Number(e.target.value) }))}
+                  className="qd-slider" />
+              </SRow>
+              <SRow label="สีตัวอักษร (ไม่มีรายการ)">
+                <CInput value={config.labXrayPanelEmptyColor} onChange={v => setConfig(c => ({ ...c, labXrayPanelEmptyColor: v }))} />
+              </SRow>
+              </>}
               </>}
 
               {/* ── ฟ้อนต์/แอนิเมชัน ── */}

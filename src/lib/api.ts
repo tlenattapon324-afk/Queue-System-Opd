@@ -181,6 +181,8 @@ export interface LabXrayStatus {
   confirm_report?: string | null
   xray_confirm?: string | null
   xray_confirm_radiology?: string | null
+  lab_ordered?: boolean
+  xray_ordered?: boolean
   med_count?: number
   supply_count?: number
 }
